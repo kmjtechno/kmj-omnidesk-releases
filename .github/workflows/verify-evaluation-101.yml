@@ -1,0 +1,94 @@
+name: Publish verified OmniDesk 1.0.1 evaluation only
+on:
+  push:
+    branches: [release/omnidesk-101-evaluation]
+    paths: [.github/workflows/verify-evaluation-101.yml]
+permissions:
+  contents: write
+concurrency: omnidesk-evaluation-101
+jobs:
+  publish:
+    if: github.repository == 'kmjtechno/kmj-omnidesk-releases' && github.actor == 'kmjtechno'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify exact draft and publish only as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import hashlib, json, subprocess, sys
+          
+          repo = 'kmjtechno/kmj-omnidesk-releases'
+          tag = 'v1.0.1'
+          name = 'KMJ-OmniDesk-1.0.1-setup.exe'
+          expected = '696f1d998db399980e167fb0126eaf0029f3c8d38cd85fb4ad235681c29d09e4'
+          size = 2886281
+          root = 'https://github.com/' + repo + '/releases/'
+          notes = ('Windows evaluation build for manual testing only. This installer is unsigned. '
+                   'Windows publisher verification and multi-PC acceptance are pending. '
+                   'Keep Windows security checks enabled. Use only on controlled test devices, '
+                   'with consent and no sensitive data. This pre-release does not replace the stable update.\n\n'
+                   'Check the setup file before use with PowerShell:\n\n'
+                   '`Get-FileHash -Algorithm SHA256 .\\' + name + '`\n\n'
+                   'Expected SHA-256: `' + expected + '`. Do not run a mismatched file. '
+                   'A matching checksum does not establish publisher trust.')
+          
+          def need(ok, reason):
+              if not ok:
+                  sys.exit(reason)
+          
+          def api(suffix, payload=None, binary=False):
+              cmd = ['gh', 'api', '--hostname', 'github.com', 'repos/' + repo + '/releases' + suffix]
+              if binary:
+                  cmd.extend(['-H', 'Accept: application/octet-stream'])
+              if payload is not None:
+                  cmd.extend(['--method', 'PATCH', '--input', '-'])
+              result = subprocess.run(cmd, input=json.dumps(payload).encode() if payload is not None else None,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=75)
+              need(result.returncode == 0, 'GitHub release API failed on ' + suffix.split('?')[0])
+              return result.stdout if binary else json.loads(result.stdout)
+          
+          def validate(r):
+              need(r['tag_name'] == tag and r['draft'] and not r.get('immutable'), 'wrong release state')
+              files = {a['name']: a for a in r['assets']}
+              need(len(r['assets']) == 3 and set(files) == {name,'SHA256SUMS.txt','latest.json'}, 'unexpected asset set')
+              def get(key, limit):
+                  a = files[key]
+                  need(a['state'] == 'uploaded' and 0 < a['size'] <= limit, 'asset not ready')
+                  data = api('/assets/' + str(int(a['id'])), binary=True)
+                  need(len(data) == a['size'], 'size mismatch')
+                  if a.get('digest'):
+                      need(a['digest'] == 'sha256:' + hashlib.sha256(data).hexdigest(), 'asset digest mismatch')
+                  return data
+              data = get(name,size)
+              need(len(data) == size and hashlib.sha256(data).hexdigest() == expected, 'wrong installer')
+              need(get('SHA256SUMS.txt',4096).decode('utf-8-sig').strip().split() == [expected,name], 'wrong sums')
+              m = json.loads(get('latest.json',16384))
+              need(m['version'] == '1.0.1' and m['sha256'] == expected and m['size_bytes'] == size and
+                   m['asset_name'] == name and m['download_url'] == root + 'download/' + tag + '/' + name and
+                   m['release_url'] == root + 'tag/' + tag, 'manifest mismatch')
+              need(set(m) <= {'version','sha256','size_bytes','asset_name','download_url','release_url','notes'},
+                   'unknown metadata')
+              need(m.get('notes','') in ('','Updated Windows setup and remote session handling.'), 'unexpected release notes')
+              print('INSTALLER_AND_METADATA_VERIFIED')
+          
+          def main():
+              latest = api('/latest')
+              need(latest['tag_name']=='v1.0.0', 'stable release changed')
+              match = [x for x in api('?per_page=100') if x['tag_name']==tag]
+              need(len(match)==1, 'exact draft not found')
+              r=match[0]
+              validate(r)
+              endpoint='/' + str(int(r['id']))
+              check=api(endpoint)
+              need(all(check[k]==r[k] for k in ('tag_name','updated_at','draft','target_commitish','assets')), 'draft changed')
+              need(api('/latest')['id'] == latest['id'], 'stable release moved')
+              published=api(endpoint, {'name':'KMJ OmniDesk 1.0.1 — Windows evaluation', 'body':notes,
+                                      'draft':False,'prerelease':True,'make_latest':'false'})
+              need(published['tag_name']==tag and published['prerelease'] and not published['draft'], 'verify release state')
+              need(api('/latest')['id']==latest['id'], 'verify stable pointer')
+              print('PUBLIC_EVALUATION_OK STABLE_UNCHANGED')
+          
+          if __name__=='__main__':
+              main()
