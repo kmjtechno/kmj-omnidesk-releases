@@ -1,4 +1,4 @@
-name: Publish verified OmniDesk 1.0.1 evaluation only
+name: Promote verified OmniDesk 1.0.1 to Latest
 on:
   push:
     branches: [release/omnidesk-101-evaluation]
@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - name: Verify exact draft and publish only as a pre-release
+      - name: Recheck pinned public artifacts and promote the exact release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: python
@@ -25,10 +25,10 @@ jobs:
           expected = '696f1d998db399980e167fb0126eaf0029f3c8d38cd85fb4ad235681c29d09e4'
           size = 2886281
           root = 'https://github.com/' + repo + '/releases/'
-          notes = ('Windows evaluation build for manual testing only. This installer is unsigned. '
+          notes = ('Windows build for evaluation. This installer is unsigned. '
                    'Windows publisher verification and multi-PC acceptance are pending. '
                    'Keep Windows security checks enabled. Use only on controlled test devices, '
-                   'with consent and no sensitive data. This pre-release does not replace the stable update.\n\n'
+                   'with consent and no sensitive data. This is the latest release on the GitHub update channel.\n\n'
                    'Check the setup file before use with PowerShell:\n\n'
                    '`Get-FileHash -Algorithm SHA256 .\\' + name + '`\n\n'
                    'Expected SHA-256: `' + expected + '`. Do not run a mismatched file. '
@@ -50,7 +50,7 @@ jobs:
               return result.stdout if binary else json.loads(result.stdout)
           
           def validate(r):
-              need(r['tag_name'] == tag and r['draft'] and not r.get('immutable'), 'wrong release state')
+              need(r['id'] == 495657409 and r['tag_name'] == tag and not r['draft'] and r['prerelease'] and not r.get('immutable'), 'wrong release state')
               files = {a['name']: a for a in r['assets']}
               need(len(r['assets']) == 3 and set(files) == {name,'SHA256SUMS.txt','latest.json'}, 'unexpected asset set')
               def get(key, limit):
@@ -82,13 +82,13 @@ jobs:
               validate(r)
               endpoint='/' + str(int(r['id']))
               check=api(endpoint)
-              need(all(check[k]==r[k] for k in ('tag_name','updated_at','draft','target_commitish','assets')), 'draft changed')
+              need(all(check[k]==r[k] for k in ('tag_name','updated_at','draft','prerelease','target_commitish','assets')), 'draft changed')
               need(api('/latest')['id'] == latest['id'], 'stable release moved')
-              published=api(endpoint, {'name':'KMJ OmniDesk 1.0.1 — Windows evaluation', 'body':notes,
-                                      'draft':False,'prerelease':True,'make_latest':'false'})
-              need(published['tag_name']==tag and published['prerelease'] and not published['draft'], 'verify release state')
-              need(api('/latest')['id']==latest['id'], 'verify stable pointer')
-              print('PUBLIC_EVALUATION_OK STABLE_UNCHANGED')
+              published=api(endpoint, {'name':'KMJ OmniDesk v1.0.1 — Windows', 'body':notes,
+                                      'draft':False,'prerelease':False,'make_latest':'true'})
+              need(published['tag_name']==tag and not published['prerelease'] and not published['draft'], 'verify release state')
+              need(api('/latest')['id']==495657409, 'verify latest pointer')
+              print('PUBLIC_LATEST_101_OK')
           
           if __name__=='__main__':
               main()
